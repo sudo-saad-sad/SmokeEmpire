@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -e
 pyinstaller --onefile --windowed --name SmokeEmpire main.py
-echo "Linux binary ready at: dist/SmokeEmpire"
+pyinstaller --onefile --console --name SmokeEmpireServer server.py
+echo "Linux binaries ready in dist/: SmokeEmpire and SmokeEmpireServer"

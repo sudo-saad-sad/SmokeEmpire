@@ -1,4 +1,5 @@
 @echo off
 pyinstaller --onefile --windowed --name SmokeEmpire main.py
-echo Windows EXE ready at: dist\SmokeEmpire.exe
+pyinstaller --onefile --console --name SmokeEmpireServer server.py
+echo Windows EXEs ready in dist\: SmokeEmpire.exe and SmokeEmpireServer.exe
 pause
