@@ -27,6 +27,8 @@ from world_data import (
     POLICE_HQ,
     ROAD_XS,
     ROAD_YS,
+    SAFEHOUSES,
+    STREETLIGHTS,
     TREES,
     UPGRADE_VANS,
     WORLD_H,
@@ -118,7 +120,7 @@ class Game:
         except Exception:
             pass
         self.screen = pygame.display.set_mode((WIN_W, WIN_H), pygame.RESIZABLE)
-        pygame.display.set_caption("SMOKE EMPIRE: Open World Co-op")
+        pygame.display.set_caption("SMOKE EMPIRE: Ultimate Co-op Edition")
         self.clock = pygame.time.Clock()
         self.font = pygame.font.SysFont("arial", 18, bold=True)
         self.big_font = pygame.font.SysFont("arial", 34, bold=True)
@@ -128,15 +130,16 @@ class Game:
         self.snd_sell = make_beep(660, 0.11, 0.22, 420)
         self.snd_shoot = make_beep(220, 0.07, 0.18, -900)
         self.snd_puff = make_beep(150, 0.16, 0.2, -120)
+        self.snd_taunt = make_beep(340, 0.12, 0.2, 520)
 
         self.touch_mode = hasattr(sys, "getandroidapilevel")
         self.joy_pos = None
         self.joy_vec = [0.0, 0.0]
 
-        self.mode = "menu"  # menu | solo | net
+        self.mode = "menu"
         self.server_addr = "127.0.0.1:7777"
         self.player_name = f"Hustler{random.randint(10, 99)}"
-        self.editing_field = None  # None | "addr" | "name"
+        self.editing_field = None
         self.menu_err = ""
 
         self.sim = None
@@ -152,6 +155,7 @@ class Game:
         self.cleanup_net()
         self.sim = WorldSim()
         self.sim.add_player(1, self.player_name)
+        self.sim.load_from_file()
         self.local_pid = 1
         self.mode = "solo"
 
@@ -180,6 +184,11 @@ class Game:
             self.cleanup_net()
 
     def cleanup_net(self):
+        if self.mode == "solo" and self.sim:
+            try:
+                self.sim.save_to_file()
+            except Exception:
+                pass
         if self.client:
             self.client.close()
             self.client = None
@@ -203,21 +212,25 @@ class Game:
             self.snd_puff.play()
         elif act == "shoot" and self.snd_shoot:
             self.snd_shoot.play()
+        elif act == "taunt" and self.snd_taunt:
+            self.snd_taunt.play()
 
     def touch_buttons(self, w, h):
-        r = 28
+        r = 26
         return {
-            "CRAFT": (w - 295, h - 130, r, (90, 190, 255), "craft"),
-            "SELL": (w - 225, h - 150, r, (100, 230, 120), "sell"),
-            "PUFF": (w - 155, h - 130, r, (190, 240, 100), "puff"),
-            "SHOOT": (w - 80, h - 150, r + 4, (255, 95, 95), "shoot"),
-            "HIDE": (w - 80, h - 72, r, (255, 220, 110), "hide"),
-            "BOX": (w - 295, h - 55, r, (220, 175, 110), "box"),
-            "BRIBE": (w - 225, h - 60, r, (255, 165, 200), "bribe"),
-            "CART": (w - 155, h - 55, r, (140, 235, 255), "cart"),
+            "CRAFT": (w - 335, h - 130, r, (90, 190, 255), "craft"),
+            "SELL": (w - 270, h - 150, r, (100, 230, 120), "sell"),
+            "PACK": (w - 205, h - 130, r, (240, 200, 90), "pack"),
+            "PUFF": (w - 140, h - 150, r, (190, 240, 100), "puff"),
+            "SHOOT": (w - 72, h - 135, r + 5, (255, 95, 95), "shoot"),
+            "BOX": (w - 335, h - 55, r, (220, 175, 110), "box"),
+            "BRIBE": (w - 270, h - 60, r, (255, 165, 200), "bribe"),
+            "CART": (w - 205, h - 55, r, (140, 235, 255), "cart"),
+            "HIDE": (w - 140, h - 60, r, (255, 220, 110), "hide"),
+            "TAUNT": (w - 72, h - 55, r, (220, 145, 255), "taunt"),
         }
 
-    def draw_googly_dude(self, x, y, body_col, hat=None, wobble=0.0, scale=1.0, gun_ang=None, tier=1, glow=False):
+    def draw_googly_dude(self, x, y, body_col, hat=None, wobble=0.0, scale=1.0, gun_ang=None, tier=1, glow=False, vip=False):
         ix, iy = int(x), int(y)
         if glow:
             pygame.draw.circle(self.screen, (90, 255, 180), (ix, iy), int(24 * scale), 3)
@@ -235,16 +248,16 @@ class Game:
             col = (240, 60, 60) if tier >= 3 else (25, 45, 120)
             pygame.draw.rect(self.screen, col, (ix - 15, iy - 25, 30, 10))
             pygame.draw.rect(self.screen, (255, 215, 60), (ix - 4, iy - 22, 8, 5))
+        elif vip:
+            pygame.draw.polygon(self.screen, (255, 215, 60), [(ix - 10, iy - 16), (ix - 12, iy - 28), (ix - 4, iy - 21), (ix, iy - 30), (ix + 4, iy - 21), (ix + 12, iy - 28), (ix + 10, iy - 16)])
         if gun_ang is not None:
             length = 30 if tier >= 2 else 23
-            gx = ix + math.cos(gun_ang) * length
-            gy = iy + math.sin(gun_ang) * length
+            gx, gy = ix + math.cos(gun_ang) * length, iy + math.sin(gun_ang) * length
             pygame.draw.line(self.screen, (35, 35, 40), (ix + 6, iy), (gx, gy), 7 if tier >= 2 else 5)
             pygame.draw.circle(self.screen, (255, 190, 50), (int(gx), int(gy)), 4)
 
-    def draw_city(self, cam_x, cam_y, w, h):
-        self.screen.fill((88, 154, 86))
-        # Districts
+    def draw_city(self, cam_x, cam_y, w, h, night=False):
+        self.screen.fill((58, 104, 62) if night else (88, 154, 86))
         for dx, dy, dw, dh, col, name in DISTRICTS:
             sx, sy = int(dx - cam_x), int(dy - cam_y)
             if sx + dw < 0 or sy + dh < 0 or sx > w or sy > h:
@@ -253,7 +266,6 @@ class Game:
             lbl = self.small_font.render(name, True, (240, 250, 200))
             self.screen.blit(lbl, (sx + 16, sy + 12))
 
-        # Roads + Sidewalks + Crosswalks
         for gx in ROAD_XS:
             rx = int(gx - cam_x)
             pygame.draw.rect(self.screen, (135, 138, 145), (rx - 62, -cam_y, 124, WORLD_H))
@@ -273,7 +285,6 @@ class Game:
                     pygame.draw.rect(self.screen, (235, 235, 235), (rx + s, ry - 54, 9, 12))
                     pygame.draw.rect(self.screen, (235, 235, 235), (rx + s, ry + 42, 9, 12))
 
-        # Park Fountain
         fx, fy, fr = FOUNTAIN
         if -120 < fx - cam_x < w + 120 and -120 < fy - cam_y < h + 120:
             px, py = int(fx - cam_x), int(fy - cam_y)
@@ -281,7 +292,6 @@ class Game:
             pygame.draw.circle(self.screen, (75, 175, 235), (px, py), fr - 10)
             pygame.draw.circle(self.screen, (190, 235, 255), (px, py), 16)
 
-        # Buildings with roofs & AC units
         for bx, by, bw, bh, col, rcol, label in BUILDINGS:
             sx, sy = int(bx - cam_x), int(by - cam_y)
             if sx + bw < -40 or sy + bh < -40 or sx > w + 40 or sy > h + 40:
@@ -294,30 +304,27 @@ class Game:
             t = self.small_font.render(label, True, (255, 240, 170))
             self.screen.blit(t, (sx + bw // 2 - t.get_width() // 2, sy + bh // 2 - 8))
 
-        # Police Helipad
         hqx, hqy = int(POLICE_HQ[0] - cam_x), int(POLICE_HQ[1] - cam_y)
         pygame.draw.circle(self.screen, (45, 65, 120), (hqx, hqy), 36)
         pygame.draw.circle(self.screen, (240, 210, 70), (hqx, hqy), 36, 3)
         ht = self.font.render("H", True, (240, 210, 70))
         self.screen.blit(ht, (hqx - ht.get_width() // 2, hqy - ht.get_height() // 2))
 
-        # Billboards
         for bx, by, msg in BILLBOARDS:
             sx, sy = int(bx - cam_x), int(by - cam_y)
             if -200 < sx < w + 200 and -100 < sy < h + 100:
                 t = self.small_font.render(msg, True, (255, 245, 140))
                 bw = t.get_width() + 20
                 pygame.draw.rect(self.screen, (45, 35, 55), (sx - bw // 2, sy - 16, bw, 28), border_radius=6)
-                pygame.draw.rect(self.screen, (255, 120, 180), (sx - bw // 2, sy - 16, bw, 28), 2, border_radius=6)
+                pygame.draw.rect(self.screen, (255, 120, 180) if not night else (110, 255, 235), (sx - bw // 2, sy - 16, bw, 28), 2, border_radius=6)
                 self.screen.blit(t, (sx - t.get_width() // 2, sy - 9))
 
-        # Roll Benches & Upgrade Vans
         for bx, by in BENCHES:
             sx, sy = int(bx - cam_x), int(by - cam_y)
             pygame.draw.rect(self.screen, (165, 105, 55), (sx - 46, sy - 24, 92, 48), border_radius=8)
             pygame.draw.rect(self.screen, (245, 245, 230), (sx - 18, sy - 7, 36, 14))
             pygame.draw.rect(self.screen, (235, 155, 65), (sx - 18, sy - 7, 10, 14))
-            t = self.small_font.render("ROLL BENCH [E]", True, (255, 255, 255))
+            t = self.small_font.render("ROLL BENCH [E] / PIGEON [P]", True, (255, 255, 255))
             self.screen.blit(t, (sx - t.get_width() // 2, sy - 42))
 
         for vx, vy in UPGRADE_VANS:
@@ -333,7 +340,13 @@ class Game:
             t = self.small_font.render("GUN VAN: BUY WEAPONS [F]", True, (255, 225, 120))
             self.screen.blit(t, (sx - t.get_width() // 2, sy - 46))
 
-        # Trees
+        for sx_p, sy_p in SAFEHOUSES:
+            sx, sy = int(sx_p - cam_x), int(sy_p - cam_y)
+            pygame.draw.rect(self.screen, (60, 170, 155), (sx - 44, sy - 26, 88, 52), border_radius=10)
+            pygame.draw.rect(self.screen, (220, 255, 245), (sx - 44, sy - 26, 88, 52), 2, border_radius=10)
+            t = self.small_font.render("SAFEHOUSE STASH [F]", True, (235, 255, 245))
+            self.screen.blit(t, (sx - t.get_width() // 2, sy - 44))
+
         for tx, ty in TREES:
             sx, sy = int(tx - cam_x), int(ty - cam_y)
             if -60 < sx < w + 60 and -60 < sy < h + 60:
@@ -346,6 +359,7 @@ class Game:
         me = players.get(str(self.local_pid)) or next(iter(players.values()), None)
         if not me:
             return
+        night = snap.get("wt", 0.0) >= 105.0
         shake = 6 if me.get("shake", 0) > 0 else 0
         sx_o = random.randint(-shake, shake) if shake else 0
         sy_o = random.randint(-shake, shake) if shake else 0
@@ -354,9 +368,15 @@ class Game:
         self.last_cam = (cam_x, cam_y)
         self.last_me_screen = (me["x"] - cam_x, me["y"] - cam_y)
 
-        self.draw_city(cam_x, cam_y, w, h)
+        self.draw_city(cam_x, cam_y, w, h, night=night)
 
-        # Herbs & Trash Cans & Carts
+        # Hydrants
+        for hx, hy, sp in snap.get("hydrants", []):
+            sx, sy = int(hx - cam_x), int(hy - cam_y)
+            pygame.draw.circle(self.screen, (225, 55, 55), (sx, sy), 9)
+            if sp > 0:
+                pygame.draw.circle(self.screen, (110, 215, 255), (sx, sy), int(35 + (pygame.time.get_ticks() % 200) / 5), 3)
+
         for hx, hy, ready in snap["herbs"]:
             if ready:
                 sx, sy = int(hx - cam_x), int(hy - cam_y)
@@ -367,18 +387,40 @@ class Game:
             pygame.draw.rect(self.screen, (110, 125, 115) if ready else (70, 75, 75), (sx - 12, sy - 14, 24, 28), border_radius=4)
             if ready:
                 pygame.draw.circle(self.screen, (255, 230, 90), (sx, sy - 18), 4)
-        for cx, cy, rider in snap["carts"]:
-            sx, sy = int(cx - cam_x), int(cy - cam_y)
-            pygame.draw.rect(self.screen, (190, 225, 245), (sx - 18, sy - 12, 36, 24), 3, border_radius=4)
+
+        for vx, vy, rider, kind, siren in snap.get("vehicles", []):
+            sx, sy = int(vx - cam_x), int(vy - cam_y)
+            if kind == "copcar":
+                pygame.draw.rect(self.screen, (35, 55, 125), (sx - 26, sy - 16, 52, 32), border_radius=8)
+                if siren:
+                    sc = (255, 60, 60) if int(pygame.time.get_ticks() / 120) % 2 == 0 else (70, 150, 255)
+                    pygame.draw.circle(self.screen, sc, (sx, sy - 10), 7)
+            elif kind == "moped":
+                pygame.draw.rect(self.screen, (240, 110, 70), (sx - 20, sy - 10, 40, 20), border_radius=6)
+            else:
+                pygame.draw.rect(self.screen, (190, 225, 245), (sx - 18, sy - 12, 36, 24), 3, border_radius=4)
             if rider is None:
-                t = self.small_font.render("CART [V]", True, (170, 240, 255))
+                lbl = "COP CAR [V]" if kind == "copcar" else ("MOPED [V]" if kind == "moped" else "CART [V]")
+                t = self.small_font.render(lbl, True, (170, 240, 255))
                 self.screen.blit(t, (sx - t.get_width() // 2, sy - 30))
 
-        # Buyers & 911 Snitches
+        # Courier Pigeons
+        for pgx, pgy in snap.get("pigeons", []):
+            sx, sy = int(pgx - cam_x), int(pgy - cam_y)
+            pygame.draw.circle(self.screen, (220, 230, 245), (sx, sy), 9)
+            pygame.draw.rect(self.screen, (20, 20, 25), (sx - 5, sy - 3, 10, 3))  # sunglasses!
+
+        # Tax Audit NPC
+        if snap.get("tax"):
+            tx, ty = snap["tax"][0] - cam_x, snap["tax"][1] - cam_y
+            self.draw_googly_dude(tx, ty, (210, 180, 100), wobble=pygame.time.get_ticks() / 80.0)
+            tt = self.small_font.render("TAX AUDIT!", True, (255, 95, 95))
+            self.screen.blit(tt, (tx - tt.get_width() // 2, ty - 42))
+
         for n in snap["npcs"]:
             nx, ny = n["x"] - cam_x, n["y"] - cam_y
             if -60 < nx < w + 60 and -60 < ny < h + 60:
-                self.draw_googly_dude(nx, ny, n["color"], wobble=n["wobble"], glow=(n["glow"] > 0))
+                self.draw_googly_dude(nx, ny, n["color"], wobble=n["wobble"], glow=(n["glow"] > 0), vip=n.get("vip", False))
                 if n.get("call_t", 0) > 0:
                     pygame.draw.rect(self.screen, (25, 25, 35), (nx + 12, ny - 22, 10, 16), border_radius=2)
                     pygame.draw.circle(self.screen, (255, 70, 70), (int(nx + 17), int(ny - 26)), 5)
@@ -386,11 +428,10 @@ class Game:
                     pygame.draw.rect(self.screen, (35, 15, 15), (nx - t.get_width() // 2 - 5, ny - 52, t.get_width() + 10, 20), border_radius=6)
                     self.screen.blit(t, (nx - t.get_width() // 2, ny - 50))
                 elif n["wants"] and n["cd"] <= 0:
-                    t = self.small_font.render(f"\"{n['craving']}\"", True, (255, 255, 255))
+                    t = self.small_font.render(("VIP " if n.get("vip") else "") + f"\"{n['craving']}\"", True, (255, 235, 130) if n.get("vip") else (255, 255, 255))
                     pygame.draw.rect(self.screen, (28, 28, 38), (nx - t.get_width() // 2 - 5, ny - 46, t.get_width() + 10, 19), border_radius=6)
                     self.screen.blit(t, (nx - t.get_width() // 2, ny - 44))
 
-        # Cops
         for c in snap["cops"]:
             cx, cy = c["x"] - cam_x, c["y"] - cam_y
             if -80 < cx < w + 80 and -80 < cy < h + 80:
@@ -405,7 +446,6 @@ class Game:
                     t = self.small_font.render(c["shout"], True, (255, 240, 110))
                     self.screen.blit(t, (cx - t.get_width() // 2, cy - 50))
 
-        # Players (1 to 4!)
         for pid, p in players.items():
             px, py = p["x"] - cam_x, p["y"] - cam_y
             if p["disguised"]:
@@ -422,15 +462,18 @@ class Game:
                         g_col = GUN_TYPES[p["gun"]][2]
                         pygame.draw.line(self.screen, (40, 42, 48), (px + 4, py), (cx2, cy2), 7)
                         pygame.draw.circle(self.screen, g_col, (int(cx2), int(cy2)), 4)
-                    elif sum(p["cigs"]) > 0:
+                    elif sum(p["cigs"]) > 0 or p.get("packs", 0) > 0:
                         pygame.draw.line(self.screen, (250, 250, 240), (px + 4, py), (cx2, cy2), 7)
                         pygame.draw.circle(self.screen, (255, 90, 20), (int(cx2), int(cy2)), 4)
                     else:
                         pygame.draw.circle(self.screen, (55, 235, 95), (int(cx2), int(cy2)), 8)
             tag = self.small_font.render(f"{p['name']} ${p['cash']}" + (" [CUFFED]" if p["busted_t"] > 0 else ""), True, (255, 255, 255))
             self.screen.blit(tag, (px - tag.get_width() // 2, py - 42))
+            if p.get("emote_t", 0) > 0:
+                et = self.small_font.render(p["emote"], True, (255, 240, 120))
+                pygame.draw.rect(self.screen, (35, 35, 50), (px - et.get_width() // 2 - 5, py - 66, et.get_width() + 10, 20), border_radius=6)
+                self.screen.blit(et, (px - et.get_width() // 2, py - 64))
 
-        # Bullets, Puffs, Popups
         if len(snap["bullets"]) > self.last_bullet_cnt and self.snd_shoot:
             self.snd_shoot.play()
         self.last_bullet_cnt = len(snap["bullets"])
@@ -445,17 +488,38 @@ class Game:
                 pygame.draw.circle(self.screen, col, (int(bx - cam_x), int(by - cam_y)), 6 if kind == "cuffs" else 4)
         for px, py, r, col in snap["puffs"]:
             pygame.draw.circle(self.screen, col, (int(px - cam_x), int(py - cam_y)), int(r), 3)
+
+        # Night lighting overlay + streetlights
+        if night:
+            dark = pygame.Surface((w, h), pygame.SRCALPHA)
+            dark.fill((10, 14, 34, 95))
+            for lx, ly in STREETLIGHTS:
+                sx, sy = int(lx - cam_x), int(ly - cam_y)
+                if -120 < sx < w + 120 and -120 < sy < h + 120:
+                    pygame.draw.circle(dark, (255, 230, 130, 18), (sx, sy), 90)
+            self.screen.blit(dark, (0, 0))
+
+        # Donut rain visual!
+        if snap.get("ev") == "DONUT RAIN":
+            t_ms = pygame.time.get_ticks()
+            for i in range(12):
+                dx = (i * 113 + t_ms // 7) % w
+                dy = (i * 97 + t_ms // 4) % h
+                pygame.draw.circle(self.screen, (255, 170, 210), (dx, dy), 8, 3)
+
         for tx, ty, txt, col in snap["popups"]:
             lbl = self.font.render(txt, True, col)
             self.screen.blit(lbl, (int(tx - cam_x - lbl.get_width() // 2), int(ty - cam_y)))
 
-        # HUD + Contract + Team Scoreboard
-        pygame.draw.rect(self.screen, (18, 20, 28), (12, 12, 470, 132), border_radius=12)
+        # HUD
+        pygame.draw.rect(self.screen, (18, 20, 28), (12, 12, 510, 136), border_radius=12)
         cig_name, cig_val, cig_col, h_cost, s_cost = CIG_TYPES[self.selected_cig]
-        hud1 = self.font.render(f"CASH: ${me['cash']}  HERBS: {me['leaves']}  SCRAP: {me['scrap']}  DONUTS: {me['donuts']}  HP: {int(me['hp'])}%", True, (255, 255, 255))
-        hud2 = self.font.render(f"[{self.selected_cig+1}] {cig_name} (${cig_val}, {h_cost}H+{s_cost}S): {me['cigs'][self.selected_cig]}", True, cig_col)
+        hud1 = self.font.render(f"CASH: ${me['cash']} (STASH: ${me.get('stash_cash',0)})  H:{me['leaves']} S:{me['scrap']} D:{me['donuts']}  HP:{int(me['hp'])}%", True, (255, 255, 255))
+        hud2 = self.font.render(f"[{self.selected_cig+1}] {cig_name} (${cig_val}, {h_cost}H+{s_cost}S): {me['cigs'][self.selected_cig]} | PACKS:{me.get('packs',0)} | PIGEONS:{me.get('pigeons',0)}", True, cig_col)
         c_title, _, c_goal, c_rew = CONTRACTS[me["contract_idx"] % len(CONTRACTS)]
-        hud3 = self.small_font.render(f"CONTRACT: {c_title} ({me['contract_prog']}/{c_goal}) -> +${c_rew}", True, (140, 245, 255))
+        tod = "NIGHT (1.35x $)" if night else "DAY"
+        ev_s = f" | EVENT: {snap['ev']}" if snap.get("ev") else ""
+        hud3 = self.small_font.render(f"{tod}{ev_s} | CONTRACT: {c_title} ({me['contract_prog']}/{c_goal}) -> +${c_rew}", True, (140, 245, 255))
         stars = "WANTED: " + ("*" * me["wanted"] if me["wanted"] else "CHILL")
         exposed = WorldSim.shows_contraband(me)
         hand_txt = "HANDS: EXPOSED!" if exposed else "HANDS: CLEAN"
@@ -477,12 +541,13 @@ class Game:
             pygame.draw.circle(self.screen, (240, 170, 70), (mx0 + int(bx / WORLD_W * mw), my0 + int(by / WORLD_H * mh)), 3)
         for gx, gy in GUN_VANS:
             pygame.draw.circle(self.screen, (255, 80, 80), (mx0 + int(gx / WORLD_W * mw), my0 + int(gy / WORLD_H * mh)), 4)
+        for sx_p, sy_p in SAFEHOUSES:
+            pygame.draw.circle(self.screen, (90, 240, 220), (mx0 + int(sx_p / WORLD_W * mw), my0 + int(sy_p / WORLD_H * mh)), 4)
         for c in snap["cops"]:
             pygame.draw.circle(self.screen, (80, 150, 255), (mx0 + int(c["x"] / WORLD_W * mw), my0 + int(c["y"] / WORLD_H * mh)), 2)
         for p in players.values():
             pygame.draw.circle(self.screen, p["color"], (mx0 + int(p["x"] / WORLD_W * mw), my0 + int(p["y"] / WORLD_H * mh)), 4)
 
-        # Team Roster (if >1 player)
         if len(players) > 1:
             ry = my0 + mh + 8
             for p in players.values():
@@ -490,8 +555,8 @@ class Game:
                 self.screen.blit(rt, (mx0, ry))
                 ry += 18
 
-        hint = self.small_font.render("WASD Move | Click/J Shoot | E Craft | F Sell/Gun/Van | H Hide | SPACE Puff | Q Box | B Bribe | V Cart | T Touch", True, (235, 235, 240))
-        self.screen.blit(hint, (14, h - 22))
+        hint = self.small_font.render("WASD Move | Click/J Shoot | E Craft | R Pack | P Pigeon | F Sell/Gun/Stash | H Hide | G Taunt | SPACE Puff | Q Box/Siren | B Bribe | V Ride", True, (235, 235, 240))
+        self.screen.blit(hint, (12, h - 22))
 
         if self.touch_mode:
             for name, (bx, by, br, col, _) in self.touch_buttons(w, h).items():
@@ -524,14 +589,14 @@ class Game:
     def draw_menu(self):
         w, h = self.screen.get_size()
         self.screen.fill((34, 40, 54))
-        t1 = self.big_font.render("SMOKE EMPIRE: TOTALLY LEGAL CITY", True, (255, 230, 110))
-        t2 = self.font.render("Craft cursed cigarettes, dodge armed cops, ride shopping carts! (1-4 Players)", True, (200, 220, 240))
+        t1 = self.big_font.render("SMOKE EMPIRE: ULTIMATE CITY", True, (255, 230, 110))
+        t2 = self.font.render("Day/Night, Safehouses, Pigeons, Hijack Cop Cars, Guns & 4-Player Co-op!", True, (200, 220, 240))
         self.screen.blit(t1, (w // 2 - t1.get_width() // 2, 95))
         self.screen.blit(t2, (w // 2 - t2.get_width() // 2, 150))
 
         btns = self.menu_buttons(w, h)
         labels = [
-            ("solo", "1. PLAY SOLO (OFFLINE)", (85, 195, 115)),
+            ("solo", "1. PLAY SOLO (OFFLINE + SAVE)", (85, 195, 115)),
             ("host", "2. HOST 4-PLAYER SERVER + PLAY", (90, 155, 240)),
             ("join", "3. JOIN 4-PLAYER SERVER", (235, 155, 75)),
         ]
@@ -608,6 +673,12 @@ class Game:
                             self.trigger_act("craft")
                         elif ev.key == pygame.K_f:
                             self.trigger_act("sell")
+                        elif ev.key == pygame.K_r:
+                            self.trigger_act("pack")
+                        elif ev.key == pygame.K_p:
+                            self.trigger_act("pigeon")
+                        elif ev.key == pygame.K_g:
+                            self.trigger_act("taunt")
                         elif ev.key == pygame.K_SPACE:
                             self.trigger_act("puff")
                         elif ev.key == pygame.K_q:

@@ -1,6 +1,7 @@
 import argparse
 import json
 import math
+import os
 import random
 import socket
 import threading
@@ -12,13 +13,17 @@ from world_data import (
     CIG_TYPES,
     CONTRACTS,
     COP_SHOUTS,
+    EMOTES,
     FARMS,
     GUN_TYPES,
     GUN_VANS,
+    HYDRANTS,
     NPC_CRAVINGS,
     PLAYER_COLORS,
     POLICE_HQ,
+    SAFEHOUSES,
     UPGRADE_VANS,
+    WORLD_EVENTS,
     WORLD_H,
     WORLD_W,
     collide_world,
@@ -28,10 +33,16 @@ from world_data import (
 
 
 class WorldSim:
-    """Shared authoritative world simulation used by both Solo mode and 4-Player Server."""
+    """Shared authoritative world simulation for Solo and 4-Player Server."""
 
     def __init__(self):
-        self.players = {}  # pid -> dict
+        self.players = {}
+        self.world_time = 20.0  # 0..180s cycle (>=105 is night)
+        self.event_name = ""
+        self.event_t = 0.0
+        self.next_event_t = 65.0
+        self.tax_guy = None
+
         self.herbs = []
         for fx, fy in FARMS:
             for _ in range(10):
@@ -44,10 +55,19 @@ class WorldSim:
             tx, ty = free_spawn()
             self.trash.append([tx, ty, True, 0.0])
 
-        self.carts = []
-        for _ in range(8):
+        # [x, y, rider_pid, kind ("cart"|"moped"|"copcar"), siren]
+        self.vehicles = []
+        for i in range(10):
             cx, cy = free_spawn()
-            self.carts.append([cx, cy, None])  # [x, y, rider_pid]
+            kind = "moped" if i % 3 == 0 else "cart"
+            self.vehicles.append([cx, cy, None, kind, False])
+        # Parked cop car outside Police HQ ready to hijack!
+        self.vehicles.append([float(POLICE_HQ[0] - 110), float(POLICE_HQ[1] + 95), None, "copcar", False])
+
+        # [x, y, spray_timer]
+        self.hydrants = [[float(hx), float(hy), 0.0] for hx, hy in HYDRANTS]
+
+        self.pigeons = []  # {"owner": pid, "x": x, "y": y, "tx": x, "ty": y, "timer": 8.0, "cig_idx": 0}
 
         self.npcs = []
         for _ in range(38):
@@ -59,13 +79,11 @@ class WorldSim:
                 "timer": random.uniform(1.0, 3.5),
                 "wants": wants,
                 "snitch": (not wants) or (random.random() < 0.35),
-                "call_t": 0.0,
-                "call_pid": None,
+                "call_t": 0.0, "call_pid": None,
                 "craving": random.choice(NPC_CRAVINGS),
                 "color": random.choice([(255, 195, 115), (140, 210, 255), (230, 150, 255), (190, 245, 150)]),
                 "wobble": random.uniform(0, 6.28),
-                "cd": 0.0,
-                "glow": 0.0,
+                "cd": 0.0, "glow": 0.0, "sales": 0, "vip": False,
             })
 
         self.cops = []
@@ -77,8 +95,10 @@ class WorldSim:
         self.puffs = []
         self.popups = []
 
+    def is_night(self):
+        return self.world_time >= 105.0
+
     def _make_cop(self, x, y, tier=1, target_x=None, target_y=None):
-        # tier 1: foot cop w/ pistol, tier 2: squad car w/ shotgun, tier 3: chief w/ donut-bazooka
         return {
             "x": float(x), "y": float(y), "ang": random.uniform(0, math.tau),
             "tier": tier, "hp": 60 if tier == 1 else (110 if tier == 2 else 200),
@@ -90,11 +110,11 @@ class WorldSim:
 
     @staticmethod
     def shows_contraband(p):
-        has_goods = p["leaves"] > 0 or sum(p["cigs"]) > 0 or p.get("gun", 0) > 0
+        has_goods = p["leaves"] > 0 or sum(p["cigs"]) > 0 or p.get("packs", 0) > 0 or p.get("gun", 0) > 0
         return bool(p.get("holding", True) and not p.get("disguised", False) and has_goods)
 
     def add_player(self, pid, name):
-        idx = (len(self.players)) % len(PLAYER_COLORS)
+        idx = len(self.players) % len(PLAYER_COLORS)
         sx, sy = 560.0 + idx * 45, 580.0 + idx * 30
         c = CONTRACTS[0]
         self.players[pid] = {
@@ -102,14 +122,15 @@ class WorldSim:
             "x": sx, "y": sy, "facing": 0.0,
             "color": PLAYER_COLORS[idx],
             "hp": 100.0, "cash": 60, "leaves": 6, "scrap": 1, "donuts": 1,
-            "cigs": [1, 0, 0, 0], "selected_cig": 0,
-            "gun": 0, "shoot_cd": 0.0,
+            "cigs": [1, 0, 0, 0], "packs": 0, "selected_cig": 0,
+            "stash_cash": 0, "stash_cigs": 0,
+            "pigeons": 0, "gun": 0, "shoot_cd": 0.0,
             "wanted": 0, "heat_t": 0.0, "disguised": False, "holding": False, "puff_cd": 0.0,
             "shoe_lvl": 1, "total_sold": 0, "busted_t": 0.0, "busted_msg": "",
             "walk_anim": 0.0, "cart_idx": None,
             "dx": 0.0, "dy": 0.0, "sprint": False,
             "contract_idx": 0, "contract_prog": 0, "contract_goal": c[2],
-            "shake": 0.0,
+            "shake": 0.0, "emote": "", "emote_t": 0.0,
         }
         self.pop(sx, sy - 48, f"{self.players[pid]['name']} JOINED!", PLAYER_COLORS[idx], 2.2)
         return self.players[pid]
@@ -118,15 +139,47 @@ class WorldSim:
         p = self.players.pop(pid, None)
         if p and p["cart_idx"] is not None:
             ci = p["cart_idx"]
-            if 0 <= ci < len(self.carts) and self.carts[ci][2] == pid:
-                self.carts[ci][2] = None
+            if 0 <= ci < len(self.vehicles) and self.vehicles[ci][2] == pid:
+                self.vehicles[ci][2] = None
 
     def pop(self, x, y, text, color=(255, 255, 120), life=1.4):
         self.popups.append({"x": float(x), "y": float(y), "text": text, "color": list(color), "life": life})
 
+    def save_to_file(self, path="save_state.json"):
+        data = {
+            "players": {
+                p["name"]: {
+                    "cash": p["cash"], "stash_cash": p["stash_cash"], "stash_cigs": p["stash_cigs"],
+                    "leaves": p["leaves"], "scrap": p["scrap"], "donuts": p["donuts"],
+                    "cigs": p["cigs"], "packs": p["packs"], "gun": p["gun"],
+                    "shoe_lvl": p["shoe_lvl"], "pigeons": p["pigeons"], "total_sold": p["total_sold"],
+                }
+                for p in self.players.values()
+            }
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        return path
+
+    def load_from_file(self, path="save_state.json"):
+        if not os.path.exists(path):
+            return False
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        saved = data.get("players", {})
+        for p in self.players.values():
+            st = saved.get(p["name"])
+            if st:
+                for k in ("cash", "stash_cash", "stash_cigs", "leaves", "scrap", "donuts", "cigs", "packs", "gun", "shoe_lvl", "pigeons", "total_sold"):
+                    if k in st:
+                        p[k] = st[k]
+                for _ in range(p["pigeons"]):
+                    self.pigeons.append({"owner": p["id"], "x": p["x"], "y": p["y"], "tx": p["x"], "ty": p["y"], "timer": 6.0, "cig_idx": 0})
+        return True
+
     def _progress_contract(self, p, kind, amt=1):
         ci = p["contract_idx"] % len(CONTRACTS)
-        title, c_kind, goal, reward = CONTRACTS[ci]
+        _, c_kind, goal, reward = CONTRACTS[ci]
         if c_kind != kind:
             return
         p["contract_prog"] += amt
@@ -139,7 +192,6 @@ class WorldSim:
 
     def _dispatch_from_hq(self, tx, ty, wanted_lvl=1):
         if len(self.cops) >= 18:
-            # Re-dispatch an idle cop from HQ/patrol if cap reached
             idle = next((c for c in self.cops if not c["alert"]), None)
             if idle:
                 idle["x"], idle["y"] = float(POLICE_HQ[0]), float(POLICE_HQ[1] + 95)
@@ -167,21 +219,34 @@ class WorldSim:
     def _bust_player(self, p):
         p["busted_t"] = 4.0
         fine = min(p["cash"], 40 + p["wanted"] * 35)
-        conf = sum(p["cigs"])
+        conf = sum(p["cigs"]) + p["packs"] * 5
         p["cash"] -= fine
         p["cigs"] = [0, 0, 0, 0]
+        p["packs"] = 0
         p["wanted"] = 0
         p["disguised"] = False
         if p["cart_idx"] is not None:
-            self.carts[p["cart_idx"]][2] = None
+            self.vehicles[p["cart_idx"]][2] = None
             p["cart_idx"] = None
-        p["busted_msg"] = f"BUSTED! -${fine} & {conf} CIGS CONFISCATED!"
+        p["busted_msg"] = f"BUSTED! -${fine} & {conf} CIGS LOST (STASH SAFE!)"
         p["shake"] = 0.4
         self.pop(p["x"], p["y"] - 50, "HANDCUFFED! (TEAM CAN RESCUE!)", (255, 90, 90), 2.5)
 
     def handle_action(self, pid, act, ang=None):
         p = self.players.get(pid)
         if not p or p["busted_t"] > 0:
+            return
+        if act == "taunt":
+            em = random.choice(EMOTES)
+            p["emote"] = em
+            p["emote_t"] = 2.4
+            self.pop(p["x"], p["y"] - 58, em, (255, 240, 140), 1.4)
+            # Shocked nearby NPCs drop $5!
+            for n in self.npcs:
+                if math.hypot(n["x"] - p["x"], n["y"] - p["y"]) < 130 and n["cd"] <= 0:
+                    n["cd"] = 6.0
+                    p["cash"] += 5
+                    self.pop(n["x"], n["y"] - 28, "+$5 STARTLED!", (160, 255, 160), 0.9)
             return
         if act == "shoot":
             g = p.get("gun", 0)
@@ -190,11 +255,10 @@ class WorldSim:
                 return
             if p["shoot_cd"] > 0:
                 return
-            g_name, _, _, dmg, cd, pellets, spd = GUN_TYPES[g]
+            _, _, _, dmg, cd, pellets, spd = GUN_TYPES[g]
             p["shoot_cd"] = cd
             p["disguised"] = False
             p["holding"] = True
-            # Auto-aim nearest cop if no explicit angle passed (touch friendly!)
             aim = ang
             if aim is None:
                 near_c = min(self.cops, key=lambda c: math.hypot(c["x"] - p["x"], c["y"] - p["y"]), default=None)
@@ -203,8 +267,7 @@ class WorldSim:
                 else:
                     aim = p["facing"]
             p["facing"] = aim
-            gx = p["x"] + math.cos(aim) * 24
-            gy = p["y"] + math.sin(aim) * 24
+            gx, gy = p["x"] + math.cos(aim) * 24, p["y"] + math.sin(aim) * 24
             kind = "rocket" if g == 3 else "pbullet"
             for i in range(pellets):
                 spread = 0.0 if pellets == 1 else (i - (pellets - 1) / 2.0) * 0.13
@@ -216,12 +279,39 @@ class WorldSim:
             self._add_heat(p, 0.45, dispatch=True)
             return
         if act == "box":
-            p["disguised"] = not p["disguised"]
-            self.pop(p["x"], p["y"] - 45, "STEALTH BOX ON!" if p["disguised"] else "BOX OFF!", (235, 200, 130))
+            if p["cart_idx"] is not None and self.vehicles[p["cart_idx"]][3] == "copcar":
+                self.vehicles[p["cart_idx"]][4] = not self.vehicles[p["cart_idx"]][4]
+                s_on = self.vehicles[p["cart_idx"]][4]
+                self.pop(p["x"], p["y"] - 46, "WEE-OO SIREN ON!" if s_on else "SIREN OFF", (120, 185, 255))
+            else:
+                p["disguised"] = not p["disguised"]
+                self.pop(p["x"], p["y"] - 45, "STEALTH BOX ON!" if p["disguised"] else "BOX OFF!", (235, 200, 130))
         elif act == "hide":
             p["holding"] = not p["holding"]
             msg = "HANDS: SHOWING GOODS!" if p["holding"] else "HANDS: HIDDEN (INNOCENT)"
             self.pop(p["x"], p["y"] - 45, msg, (255, 200, 120) if p["holding"] else (140, 255, 190))
+        elif act == "pack":
+            idx = p["selected_cig"]
+            if p["cigs"][idx] >= 5:
+                p["cigs"][idx] -= 5
+                p["packs"] += 1
+                self.pop(p["x"], p["y"] - 48, "+1 MEGA 5-PACK (1.5x VAL)!", (255, 220, 110))
+            else:
+                self.pop(p["x"], p["y"] - 45, "NEED 5 CIGS TO PACK!", (255, 150, 110))
+        elif act == "pigeon":
+            if not any(math.hypot(bx - p["x"], by - p["y"]) < 110 for bx, by in BENCHES):
+                self.pop(p["x"], p["y"] - 45, "HIRE PIGEON AT ROLL BENCH!", (255, 180, 110))
+                return
+            if p["pigeons"] >= 3:
+                self.pop(p["x"], p["y"] - 45, "MAX 3 COURIER PIGEONS!", (255, 190, 120))
+                return
+            if p["cash"] >= 250:
+                p["cash"] -= 250
+                p["pigeons"] += 1
+                self.pigeons.append({"owner": pid, "x": p["x"], "y": p["y"], "tx": p["x"], "ty": p["y"], "timer": 4.0, "cig_idx": 0})
+                self.pop(p["x"], p["y"] - 52, "HIRED PIGEON COURIER!", (175, 245, 255), 1.8)
+            else:
+                self.pop(p["x"], p["y"] - 45, "PIGEON COSTS $250!", (255, 140, 120))
         elif act == "craft":
             near_bench = any(math.hypot(bx - p["x"], by - p["y"]) < 105 for bx, by in BENCHES)
             if not near_bench:
@@ -246,7 +336,29 @@ class WorldSim:
                     op["hp"] = 75.0
                     self.pop(op["x"], op["y"] - 55, f"RESCUED BY {p['name']}!", (130, 255, 190), 2.0)
                     return
-            # 2) Gun Van?
+            # 2) Safehouse Stash / Heal?
+            for sx, sy in SAFEHOUSES:
+                if math.hypot(sx - p["x"], sy - p["y"]) < 105:
+                    p["hp"] = 100.0
+                    p["wanted"] = 0
+                    if p["cash"] > 50 or sum(p["cigs"]) > 0:
+                        dep_cash = max(0, p["cash"] - 30)
+                        dep_cigs = sum(p["cigs"])
+                        p["cash"] -= dep_cash
+                        p["stash_cash"] += dep_cash
+                        p["stash_cigs"] += dep_cigs
+                        p["cigs"] = [0, 0, 0, 0]
+                        self.pop(p["x"], p["y"] - 52, f"STASHED ${dep_cash} & {dep_cigs} CIGS + HEALED!", (130, 255, 220), 2.0)
+                    elif p["stash_cash"] > 0 or p["stash_cigs"] > 0:
+                        p["cash"] += p["stash_cash"]
+                        p["cigs"][0] += p["stash_cigs"]
+                        self.pop(p["x"], p["y"] - 52, f"WITHDREW ${p['stash_cash']} & {p['stash_cigs']} CIGS!", (255, 235, 130), 2.0)
+                        p["stash_cash"] = 0
+                        p["stash_cigs"] = 0
+                    else:
+                        self.pop(p["x"], p["y"] - 48, "SAFEHOUSE: HEALED + HEAT CLEARED!", (150, 255, 180))
+                    return
+            # 3) Gun Van?
             for gx, gy in GUN_VANS:
                 if math.hypot(gx - p["x"], gy - p["y"]) < 105:
                     nxt = p["gun"] + 1
@@ -262,7 +374,7 @@ class WorldSim:
                     else:
                         self.pop(p["x"], p["y"] - 50, f"{g_name.upper()} COSTS ${g_cost}!", (255, 190, 110))
                     return
-            # 3) Upgrade van?
+            # 4) Upgrade van?
             for vx, vy in UPGRADE_VANS:
                 if math.hypot(vx - p["x"], vy - p["y"]) < 105:
                     price = 120 * p["shoe_lvl"]
@@ -274,7 +386,7 @@ class WorldSim:
                     else:
                         self.pop(p["x"], p["y"] - 50, f"UPGRADE COSTS ${price}!", (255, 200, 120))
                     return
-            # 3) Sell to nearest buyer
+            # 5) Sell to nearest buyer (Mega Pack or single cig)
             best, best_d = None, 105.0
             for n in self.npcs:
                 d = math.hypot(n["x"] - p["x"], n["y"] - p["y"])
@@ -283,26 +395,41 @@ class WorldSim:
             if not best:
                 self.pop(p["x"], p["y"] - 42, "NO BUYER NEARBY!", (255, 170, 120))
                 return
-            idx = p["selected_cig"]
-            if p["cigs"][idx] <= 0:
-                avail = [i for i, c in enumerate(p["cigs"]) if c > 0]
-                if not avail:
-                    self.pop(p["x"], p["y"] - 42, "NO CIGARETTES! CRAFT SOME!", (255, 110, 110))
-                    return
-                idx = avail[-1]
-            p["cigs"][idx] -= 1
-            name, val, _, _, _ = CIG_TYPES[idx]
-            earned = val + random.randint(0, val // 3)
+
+            mult = (1.35 if self.is_night() else 1.0) * (2.0 if self.event_name == "DOUBLE COUGH" else 1.0) * (1.8 if best["vip"] else 1.0)
+            if p["packs"] > 0:
+                p["packs"] -= 1
+                earned = int(CIG_TYPES[p["selected_cig"]][1] * 5 * 1.5 * mult)
+                label = "MEGA 5-PACK"
+                idx = p["selected_cig"]
+            else:
+                idx = p["selected_cig"]
+                if p["cigs"][idx] <= 0:
+                    avail = [i for i, c in enumerate(p["cigs"]) if c > 0]
+                    if not avail:
+                        self.pop(p["x"], p["y"] - 42, "NO CIGARETTES! CRAFT SOME!", (255, 110, 110))
+                        return
+                    idx = avail[-1]
+                p["cigs"][idx] -= 1
+                name, val, _, _, _ = CIG_TYPES[idx]
+                earned = int((val + random.randint(0, val // 3)) * mult)
+                label = name
+
             p["cash"] += earned
             p["total_sold"] += 1
             p["disguised"] = False
             p["holding"] = True
             best["wants"] = False
             best["cd"] = 7.0
+            best["sales"] += 1
+            if best["sales"] >= 2 and not best["vip"]:
+                best["vip"] = True
+                best["snitch"] = False
+                self.pop(best["x"], best["y"] - 56, "NEW VIP BUYER! (1.8x)", (255, 215, 70), 1.8)
             if idx == 3:
                 best["glow"] = 8.0
             self.pop(best["x"], best["y"] - 35, random.choice(BUY_REACTIONS), (160, 255, 180))
-            self.pop(p["x"], p["y"] - 52, f"+${earned} ({name})", (120, 255, 120))
+            self.pop(p["x"], p["y"] - 52, f"+${earned} ({label})", (120, 255, 120))
             self._progress_contract(p, "sell", 1)
             self._add_heat(p, 0.95 if idx >= 2 else 0.75, dispatch=False)
         elif act == "puff":
@@ -319,13 +446,18 @@ class WorldSim:
             ny = p["y"] + math.sin(p["facing"]) * 125
             p["x"], p["y"] = collide_world(nx, ny, 16)
             for _ in range(9):
-                ang = random.uniform(0, math.tau)
+                ang_p = random.uniform(0, math.tau)
                 spd = random.uniform(25, 95)
                 col = random.choice([(150, 255, 120), (210, 240, 180), (255, 190, 240)])
                 self.puffs.append({
-                    "x": p["x"], "y": p["y"], "vx": math.cos(ang) * spd, "vy": math.sin(ang) * spd,
+                    "x": p["x"], "y": p["y"], "vx": math.cos(ang_p) * spd, "vy": math.sin(ang_p) * spd,
                     "r": 22.0, "color": col, "toxic": True, "life": 1.8,
                 })
+            # Co-op friendly launch boost!
+            for oid, op in self.players.items():
+                if oid != pid and math.hypot(op["x"] - p["x"], op["y"] - p["y"]) < 95:
+                    op["x"], op["y"] = collide_world(op["x"] + math.cos(p["facing"]) * 95, op["y"] + math.sin(p["facing"]) * 95, 16)
+                    self.pop(op["x"], op["y"] - 48, "COUGH LAUNCHED!", (180, 255, 150))
             self.pop(p["x"], p["y"] - 46, "*MEGA COUGH BOOST!*", (170, 255, 130))
             self._progress_contract(p, "puff", 1)
             self._add_heat(p, 0.4)
@@ -337,16 +469,14 @@ class WorldSim:
             if p["donuts"] > 0:
                 p["donuts"] -= 1
                 near_cop["donut_t"] = 6.5
-                near_cop["shout"] = "OH BOY! FREE DONUT!"
-                near_cop["shout_t"] = 2.5
+                near_cop["shout"], near_cop["shout_t"] = "OH BOY! FREE DONUT!", 2.5
                 p["wanted"] = max(0, p["wanted"] - 1)
                 self.pop(p["x"], p["y"] - 48, "COP DISTRACTED BY DONUT!", (255, 220, 130))
                 self._progress_contract(p, "bribe", 1)
             elif p["cash"] >= 60:
                 p["cash"] -= 60
                 near_cop["donut_t"] = 6.5
-                near_cop["shout"] = "I SAW NOTHING!"
-                near_cop["shout_t"] = 2.5
+                near_cop["shout"], near_cop["shout_t"] = "I SAW NOTHING!", 2.5
                 p["wanted"] = max(0, p["wanted"] - 1)
                 self.pop(p["x"], p["y"] - 48, "BRIBED COP (-$60)!", (140, 255, 180))
                 self._progress_contract(p, "bribe", 1)
@@ -354,23 +484,55 @@ class WorldSim:
                 self.pop(p["x"], p["y"] - 42, "NEED DONUT OR $60!", (255, 120, 120))
         elif act == "cart":
             if p["cart_idx"] is not None:
-                self.carts[p["cart_idx"]][2] = None
+                self.vehicles[p["cart_idx"]][2] = None
+                self.vehicles[p["cart_idx"]][4] = False
                 p["cart_idx"] = None
-                self.pop(p["x"], p["y"] - 42, "PARKED CART", (200, 220, 255))
+                self.pop(p["x"], p["y"] - 42, "PARKED VEHICLE", (200, 220, 255))
                 return
-            for i, c in enumerate(self.carts):
-                if c[2] is None and math.hypot(c[0] - p["x"], c[1] - p["y"]) < 75:
-                    c[2] = pid
+            for i, v in enumerate(self.vehicles):
+                if v[2] is None and math.hypot(v[0] - p["x"], v[1] - p["y"]) < 80:
+                    v[2] = pid
                     p["cart_idx"] = i
-                    self.pop(p["x"], p["y"] - 45, "TURBO SHOPPING CART!", (140, 240, 255))
+                    lbl = {"cart": "TURBO SHOPPING CART!", "moped": "PIZZA MOPED!", "copcar": "HIJACKED COP CAR! [Q=SIREN]"}[v[3]]
+                    self.pop(p["x"], p["y"] - 45, lbl, (140, 240, 255))
                     self._progress_contract(p, "cart", 1)
                     return
-            self.pop(p["x"], p["y"] - 42, "NO CART NEARBY!", (255, 180, 120))
+            self.pop(p["x"], p["y"] - 42, "NO VEHICLE NEARBY!", (255, 180, 120))
+
+    def _trigger_world_event(self):
+        ev = random.choice(WORLD_EVENTS)
+        self.event_name = ev
+        self.event_t = 18.0
+        if ev == "DONUT RAIN":
+            for c in self.cops:
+                c["donut_t"] = 15.0
+                c["shout"], c["shout_t"] = "IT'S RAINING DONUTS!!", 3.0
+        elif ev == "TAX AUDIT":
+            richest = max(self.players.values(), key=lambda p: p["cash"], default=None)
+            if richest:
+                self.tax_guy = {"x": float(POLICE_HQ[0]), "y": float(POLICE_HQ[1] + 95), "target": richest["id"]}
+        if self.players:
+            first_p = next(iter(self.players.values()))
+            self.pop(first_p["x"], first_p["y"] - 85, f"CITY EVENT: {ev}!", (255, 225, 90), 3.0)
 
     def step(self, dt):
+        self.world_time = (self.world_time + dt) % 180.0
+        if self.event_t > 0:
+            self.event_t -= dt
+            if self.event_t <= 0:
+                self.event_name = ""
+                self.tax_guy = None
+        else:
+            self.next_event_t -= dt
+            if self.next_event_t <= 0:
+                self.next_event_t = 75.0
+                if self.players:
+                    self._trigger_world_event()
+
         # Players
         for pid, p in list(self.players.items()):
             p["shake"] = max(0.0, p["shake"] - dt)
+            p["emote_t"] = max(0.0, p["emote_t"] - dt)
             if p["busted_t"] > 0:
                 p["busted_t"] -= dt
                 if p["busted_t"] <= 0:
@@ -393,18 +555,20 @@ class WorldSim:
                 mx /= max(1.0, mag)
                 my /= max(1.0, mag)
                 sprint = 1.45 if p["sprint"] else 1.0
-                cart_mult = 1.72 if p["cart_idx"] is not None else 1.0
+                v_mult = 1.0
+                if p["cart_idx"] is not None:
+                    v_kind = self.vehicles[p["cart_idx"]][3]
+                    v_mult = {"cart": 1.7, "moped": 2.1, "copcar": 2.4}[v_kind]
                 box_slow = 0.65 if p["disguised"] else 1.0
-                spd = (215 + (p["shoe_lvl"] - 1) * 42) * sprint * cart_mult * box_slow
+                spd = (215 + (p["shoe_lvl"] - 1) * 42) * sprint * v_mult * box_slow
                 nx, ny = collide_world(p["x"] + mx * spd * dt, p["y"] + my * spd * dt, 16)
                 p["x"], p["y"] = nx, ny
                 p["facing"] = math.atan2(my, mx)
                 p["walk_anim"] += dt * 14 * sprint
                 if p["cart_idx"] is not None:
-                    self.carts[p["cart_idx"]][0] = nx
-                    self.carts[p["cart_idx"]][1] = ny
+                    self.vehicles[p["cart_idx"]][0] = nx
+                    self.vehicles[p["cart_idx"]][1] = ny
 
-            # Pick herbs
             for h in self.herbs:
                 if h[2] and math.hypot(h[0] - p["x"], h[1] - p["y"]) < 42:
                     h[2] = False
@@ -413,7 +577,6 @@ class WorldSim:
                     p["holding"] = True
                     self.pop(h[0], h[1] - 20, "+1 HERB", (140, 255, 140), 0.9)
 
-            # Loot trash cans (scrap / donuts / cash)
             for tr in self.trash:
                 if tr[2] and math.hypot(tr[0] - p["x"], tr[1] - p["y"]) < 42:
                     tr[2] = False
@@ -426,8 +589,9 @@ class WorldSim:
                         p["donuts"] += 1
                         self.pop(tr[0], tr[1] - 22, "+1 COP DONUT!", (255, 190, 220), 1.1)
                     else:
-                        p["cash"] += 25
-                        self.pop(tr[0], tr[1] - 22, "+$25 ALLEY CASH!", (130, 255, 130), 1.0)
+                        bonus = 40 if self.is_night() else 25
+                        p["cash"] += bonus
+                        self.pop(tr[0], tr[1] - 22, f"+${bonus} ALLEY CASH!", (130, 255, 130), 1.0)
                     self._progress_contract(p, "loot", 1)
 
         for h in self.herbs:
@@ -441,13 +605,66 @@ class WorldSim:
                 if tr[3] <= 0:
                     tr[2] = True
 
-        # Buyers & Snitch Citizens (calling 911 if they see contraband in hand!)
+        # Hydrants spray & knockback cops
+        for hy in self.hydrants:
+            if hy[2] > 0:
+                hy[2] -= dt
+                for c in self.cops:
+                    d = math.hypot(c["x"] - hy[0], c["y"] - hy[1])
+                    if d < 110 and d > 1:
+                        c["x"], c["y"] = collide_world(c["x"] + (c["x"] - hy[0]) / d * 180 * dt, c["y"] + (c["y"] - hy[1]) / d * 180 * dt, 16)
+                        c["cough_t"] = max(c["cough_t"], 0.6)
+
+        # Pigeon couriers
+        for pg in self.pigeons:
+            owner = self.players.get(pg["owner"])
+            if not owner:
+                continue
+            pg["timer"] -= dt
+            buyer = next((n for n in self.npcs if n["wants"] and n["cd"] <= 0), None)
+            if pg["timer"] <= 0 and buyer and sum(owner["cigs"]) > 0:
+                avail = [i for i, c in enumerate(owner["cigs"]) if c > 0]
+                idx = avail[-1]
+                owner["cigs"][idx] -= 1
+                earned = CIG_TYPES[idx][1]
+                owner["cash"] += earned
+                owner["total_sold"] += 1
+                buyer["wants"] = False
+                buyer["cd"] = 6.0
+                pg["tx"], pg["ty"] = buyer["x"], buyer["y"]
+                pg["timer"] = 11.0
+                self.pop(buyer["x"], buyer["y"] - 36, f"PIGEON DELIVERY +${earned}!", (170, 245, 255), 1.4)
+            else:
+                pg["tx"], pg["ty"] = owner["x"] + 25, owner["y"] - 25
+            pg["x"] += (pg["tx"] - pg["x"]) * min(1.0, dt * 3.5)
+            pg["y"] += (pg["ty"] - pg["y"]) * min(1.0, dt * 3.5)
+
+        # Tax Audit NPC
+        if self.tax_guy:
+            tp = self.players.get(self.tax_guy["target"])
+            if tp and tp["busted_t"] <= 0:
+                dx, dy = tp["x"] - self.tax_guy["x"], tp["y"] - self.tax_guy["y"]
+                d = max(1.0, math.hypot(dx, dy))
+                self.tax_guy["x"], self.tax_guy["y"] = collide_world(self.tax_guy["x"] + dx / d * 165 * dt, self.tax_guy["y"] + dy / d * 165 * dt, 14)
+                if d < 28:
+                    tax = min(tp["cash"], 45)
+                    tp["cash"] -= tax
+                    self.pop(tp["x"], tp["y"] - 52, f"TAX INSPECTOR TOOK ${tax}!", (255, 130, 130), 2.0)
+                    self.tax_guy = None
+
+        # Buyers & Snitch Citizens
         active_players = [p for p in self.players.values() if p["busted_t"] <= 0]
+        siren_cars = [(v[0], v[1]) for v in self.vehicles if v[3] == "copcar" and v[4]]
         for n in self.npcs:
             n["timer"] -= dt
             n["cd"] = max(0.0, n["cd"] - dt)
             n["glow"] = max(0.0, n["glow"] - dt)
             n["wobble"] += dt * 7
+
+            # Stolen police car siren scares snitches!
+            if any(math.hypot(sx - n["x"], sy - n["y"]) < 240 for sx, sy in siren_cars):
+                n["call_t"] = 0.0
+                n["call_pid"] = None
 
             if n["call_t"] > 0:
                 tp = self.players.get(n["call_pid"])
@@ -466,7 +683,7 @@ class WorldSim:
                         self._dispatch_from_hq(tp["x"], tp["y"], tp["wanted"])
                 continue
 
-            if n["snitch"] and n["cd"] <= 0:
+            if n["snitch"] and not n["vip"] and n["cd"] <= 0:
                 spotted = next(
                     (p for p in active_players if self.shows_contraband(p) and math.hypot(p["x"] - n["x"], p["y"] - n["y"]) < 260),
                     None,
@@ -534,10 +751,8 @@ class WorldSim:
                     c["shout_t"] = 1.8
                 if c["shoot_cd"] <= 0 and best_d < 490:
                     c["shoot_cd"] = max(0.45, 1.35 - target["wanted"] * 0.14)
-                    gx = c["x"] + math.cos(c["ang"]) * 26
-                    gy = c["y"] + math.sin(c["ang"]) * 26
+                    gx, gy = c["x"] + math.cos(c["ang"]) * 26, c["y"] + math.sin(c["ang"]) * 26
                     if c["tier"] >= 2:
-                        # Shotgun 3-pellet spread!
                         for off in (-0.18, 0.0, 0.18):
                             sa = c["ang"] + off
                             self.bullets.append({"x": gx, "y": gy, "vx": math.cos(sa) * 510, "vy": math.sin(sa) * 510, "kind": "bullet", "life": 1.6})
@@ -548,9 +763,7 @@ class WorldSim:
                 if best_d < 34:
                     self._bust_player(target)
             elif c.get("dispatch_x") is not None:
-                # Moving from Police HQ to 911 report location
-                ddx = c["dispatch_x"] - c["x"]
-                ddy = c["dispatch_y"] - c["y"]
+                ddx, ddy = c["dispatch_x"] - c["x"], c["dispatch_y"] - c["y"]
                 dd = math.hypot(ddx, ddy)
                 if dd < 60:
                     c["dispatch_x"], c["dispatch_y"] = None, None
@@ -568,7 +781,7 @@ class WorldSim:
                 nx, ny = collide_world(c["x"] + math.cos(c["ang"]) * spd * dt, c["y"] + math.sin(c["ang"]) * spd * dt, 16)
                 c["x"], c["y"] = nx, ny
 
-        # Bullets (cop bullets hit players; player bullets hit cops!)
+        # Bullets
         kept_b = []
         dead_cops = set()
         for b in self.bullets:
@@ -578,6 +791,15 @@ class WorldSim:
             if b["life"] <= 0 or point_in_building(b["x"], b["y"]):
                 continue
             hit = False
+            # Hydrant check
+            for hy in self.hydrants:
+                if math.hypot(b["x"] - hy[0], b["y"] - hy[1]) < 18:
+                    hy[2] = 6.0
+                    self.pop(hy[0], hy[1] - 28, "HYDRANT BURST!", (120, 220, 255), 1.2)
+                    hit = True
+                    break
+            if hit:
+                continue
             if b.get("owner"):
                 for ci, c in enumerate(self.cops):
                     if ci in dead_cops:
@@ -598,6 +820,9 @@ class WorldSim:
                                 shooter["cash"] += reward
                                 if random.random() < 0.45:
                                     shooter["donuts"] += 1
+                            if c["tier"] >= 2 and len(self.vehicles) < 18:
+                                self.vehicles.append([c["x"], c["y"], None, "copcar", False])
+                                self.pop(c["x"], c["y"] - 54, "COP CAR DROPPED! [V]", (120, 190, 255), 1.8)
                             self.pop(c["x"], c["y"] - 36, f"COP KO! +${reward}", (150, 255, 160), 1.4)
                         else:
                             self.pop(c["x"], c["y"] - 32, f"-{b.get('dmg', 25)} HP", (255, 190, 90), 0.7)
@@ -643,23 +868,25 @@ class WorldSim:
     def snapshot(self):
         return {
             "t": "state",
+            "wt": round(self.world_time, 1),
+            "ev": self.event_name,
+            "tax": [round(self.tax_guy["x"], 1), round(self.tax_guy["y"], 1)] if self.tax_guy else None,
             "players": {
-                str(pid): {
-                    k: (round(v, 1) if isinstance(v, float) else v)
-                    for k, v in p.items()
-                }
+                str(pid): {k: (round(v, 1) if isinstance(v, float) else v) for k, v in p.items()}
                 for pid, p in self.players.items()
             },
             "herbs": [[int(h[0]), int(h[1]), h[2]] for h in self.herbs],
             "trash": [[int(tr[0]), int(tr[1]), tr[2]] for tr in self.trash],
-            "carts": [[round(c[0], 1), round(c[1], 1), c[2]] for c in self.carts],
+            "vehicles": [[round(v[0], 1), round(v[1], 1), v[2], v[3], v[4]] for v in self.vehicles],
+            "hydrants": [[int(h[0]), int(h[1]), round(h[2], 1)] for h in self.hydrants],
+            "pigeons": [[round(pg["x"], 1), round(pg["y"], 1)] for pg in self.pigeons],
             "npcs": [
                 {
                     "x": round(n["x"], 1), "y": round(n["y"], 1),
                     "wants": n["wants"], "craving": n["craving"],
                     "color": n["color"], "wobble": round(n["wobble"], 2),
                     "cd": round(n["cd"], 1), "glow": round(n["glow"], 1),
-                    "call_t": round(n["call_t"], 1),
+                    "call_t": round(n["call_t"], 1), "vip": n["vip"],
                 }
                 for n in self.npcs
             ],
@@ -685,7 +912,7 @@ class SmokeServer:
         self.max_players = max_players
         self.quiet = quiet
         self.sim = WorldSim()
-        self.clients = {}  # pid -> socket
+        self.clients = {}
         self.lock = threading.Lock()
         self.next_pid = 1
         self.running = False

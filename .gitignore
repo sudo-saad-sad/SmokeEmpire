@@ -5,3 +5,4 @@ dist/
 SmokeEmpire.spec
 .buildozer/
 bin/
+save_state.json
