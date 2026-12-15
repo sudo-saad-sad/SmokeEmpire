@@ -196,14 +196,15 @@ class Game:
             self.snd_puff.play()
 
     def touch_buttons(self, w, h):
-        r = 32
+        r = 30
         return {
-            "CRAFT": (w - 220, h - 135, r, (90, 190, 255), "craft"),
-            "SELL": (w - 140, h - 155, r, (100, 230, 120), "sell"),
-            "PUFF": (w - 60, h - 135, r, (190, 240, 100), "puff"),
-            "BOX": (w - 220, h - 60, r, (220, 175, 110), "box"),
-            "BRIBE": (w - 140, h - 70, r, (255, 165, 200), "bribe"),
-            "CART": (w - 60, h - 60, r, (140, 235, 255), "cart"),
+            "CRAFT": (w - 295, h - 130, r, (90, 190, 255), "craft"),
+            "SELL": (w - 220, h - 150, r, (100, 230, 120), "sell"),
+            "PUFF": (w - 145, h - 130, r, (190, 240, 100), "puff"),
+            "HIDE": (w - 70, h - 150, r, (255, 220, 110), "hide"),
+            "BOX": (w - 295, h - 55, r, (220, 175, 110), "box"),
+            "BRIBE": (w - 220, h - 60, r, (255, 165, 200), "bribe"),
+            "CART": (w - 145, h - 55, r, (140, 235, 255), "cart"),
         }
 
     def draw_googly_dude(self, x, y, body_col, hat=None, wobble=0.0, scale=1.0, gun_ang=None, tier=1, glow=False):
@@ -354,12 +355,18 @@ class Game:
                 t = self.small_font.render("CART [V]", True, (170, 240, 255))
                 self.screen.blit(t, (sx - t.get_width() // 2, sy - 30))
 
-        # Buyers
+        # Buyers & 911 Snitches
         for n in snap["npcs"]:
             nx, ny = n["x"] - cam_x, n["y"] - cam_y
             if -60 < nx < w + 60 and -60 < ny < h + 60:
                 self.draw_googly_dude(nx, ny, n["color"], wobble=n["wobble"], glow=(n["glow"] > 0))
-                if n["wants"] and n["cd"] <= 0:
+                if n.get("call_t", 0) > 0:
+                    pygame.draw.rect(self.screen, (25, 25, 35), (nx + 12, ny - 22, 10, 16), border_radius=2)
+                    pygame.draw.circle(self.screen, (255, 70, 70), (int(nx + 17), int(ny - 26)), 5)
+                    t = self.small_font.render(f"911! {n['call_t']:.1f}s", True, (255, 100, 100))
+                    pygame.draw.rect(self.screen, (35, 15, 15), (nx - t.get_width() // 2 - 5, ny - 52, t.get_width() + 10, 20), border_radius=6)
+                    self.screen.blit(t, (nx - t.get_width() // 2, ny - 50))
+                elif n["wants"] and n["cd"] <= 0:
                     t = self.small_font.render(f"\"{n['craving']}\"", True, (255, 255, 255))
                     pygame.draw.rect(self.screen, (28, 28, 38), (nx - t.get_width() // 2 - 5, ny - 46, t.get_width() + 10, 19), border_radius=6)
                     self.screen.blit(t, (nx - t.get_width() // 2, ny - 44))
@@ -389,10 +396,14 @@ class Game:
                 self.screen.blit(t, (px - t.get_width() // 2, py - 8))
             else:
                 self.draw_googly_dude(px, py, p["color"], wobble=p["walk_anim"], scale=1.1)
-                cx2 = px + math.cos(p["facing"]) * 26
-                cy2 = py + math.sin(p["facing"]) * 26
-                pygame.draw.line(self.screen, (250, 250, 240), (px + 4, py), (cx2, cy2), 7)
-                pygame.draw.circle(self.screen, (255, 90, 20), (int(cx2), int(cy2)), 4)
+                if WorldSim.shows_contraband(p):
+                    cx2 = px + math.cos(p["facing"]) * 26
+                    cy2 = py + math.sin(p["facing"]) * 26
+                    if sum(p["cigs"]) > 0:
+                        pygame.draw.line(self.screen, (250, 250, 240), (px + 4, py), (cx2, cy2), 7)
+                        pygame.draw.circle(self.screen, (255, 90, 20), (int(cx2), int(cy2)), 4)
+                    else:
+                        pygame.draw.circle(self.screen, (55, 235, 95), (int(cx2), int(cy2)), 8)
             tag = self.small_font.render(f"{p['name']} ${p['cash']}" + (" [CUFFED]" if p["busted_t"] > 0 else ""), True, (255, 255, 255))
             self.screen.blit(tag, (px - tag.get_width() // 2, py - 42))
 
@@ -418,7 +429,9 @@ class Game:
         c_title, _, c_goal, c_rew = CONTRACTS[me["contract_idx"] % len(CONTRACTS)]
         hud3 = self.small_font.render(f"CONTRACT: {c_title} ({me['contract_prog']}/{c_goal}) -> +${c_rew}", True, (140, 245, 255))
         stars = "WANTED: " + ("*" * me["wanted"] if me["wanted"] else "CHILL")
-        hud4 = self.font.render(f"{stars}   SOLD: {me['total_sold']}", True, (255, 90, 95) if me["wanted"] else (140, 245, 160))
+        exposed = WorldSim.shows_contraband(me)
+        hand_txt = "HANDS: EXPOSED!" if exposed else "HANDS: CLEAN"
+        hud4 = self.font.render(f"{stars}   SOLD: {me['total_sold']}   {hand_txt}", True, (255, 90, 95) if exposed else (140, 245, 160))
         self.screen.blit(hud1, (22, 18))
         self.screen.blit(hud2, (22, 45))
         self.screen.blit(hud3, (22, 74))
@@ -446,7 +459,7 @@ class Game:
                 self.screen.blit(rt, (mx0, ry))
                 ry += 18
 
-        hint = self.small_font.render("WASD Move | E Craft | F Sell/Van/Rescue | SPACE Cough-Dash | Q Box | B Bribe | V Cart | 1-4 Cig | T Touch", True, (235, 235, 240))
+        hint = self.small_font.render("WASD Move | E Craft | F Sell/Van/Rescue | H Hide/Show Goods | SPACE Puff | Q Box | B Bribe | V Cart | 1-4 Cig | T Touch", True, (235, 235, 240))
         self.screen.blit(hint, (14, h - 22))
 
         if self.touch_mode:
@@ -568,6 +581,8 @@ class Game:
                             self.trigger_act("puff")
                         elif ev.key == pygame.K_q:
                             self.trigger_act("box")
+                        elif ev.key == pygame.K_h:
+                            self.trigger_act("hide")
                         elif ev.key == pygame.K_b:
                             self.trigger_act("bribe")
                         elif ev.key == pygame.K_v:
