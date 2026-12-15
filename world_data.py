@@ -122,6 +122,47 @@ EMOTES = [
 
 WORLD_EVENTS = ["DONUT RAIN", "TAX AUDIT", "DOUBLE COUGH"]
 
+# (id, name, max_hp, speed_mult, color_tint, perk_desc)
+CLASSES = [
+    ("chef", "Alley Chef", 100.0, 1.0, (255, 130, 95), "Extra herbs + faster craft"),
+    ("ninja", "Box Ninja", 95.0, 1.08, (120, 215, 255), "Fast in Box + stealth"),
+    ("goose", "Goose Hustler", 100.0, 1.05, (235, 240, 140), "Super Honk stuns + $12"),
+    ("tank", "Cart Tank", 140.0, 0.94, (255, 175, 100), "140 HP + 2x vehicle ram"),
+]
+
+# (name, cost, price_mult, effect, color)
+MIXERS = [
+    ("Chili Sauce", 30, 1.45, "spicy", (255, 95, 60)),
+    ("Energy Fizz", 40, 1.55, "hyper", (95, 240, 255)),
+    ("Glitter Dust", 55, 1.7, "sparkle", (255, 165, 255)),
+    ("Sardine Oil", 35, 1.4, "stink", (165, 215, 120)),
+    ("Double Espresso", 50, 1.65, "hyper", (195, 135, 85)),
+]
+
+MIX_BENCHES = [(680, 620), (1480, 980), (2180, 1380)]
+
+# (name, x, y, cost, passive_income_per_15s, launder_rate_per_15s)
+BUSINESSES = [
+    ("Disco Laundromat", 2290, 2000, 260, 35, 120),
+    ("Burger Cough", 1545, 310, 380, 55, 180),
+    ("Tax Evasion LLC", 1165, 305, 520, 80, 260),
+    ("Fake Pharmacy", 1165, 920, 700, 110, 380),
+]
+
+DEAD_DROPS = [
+    (860, 2010, "Pier 420 Locker"),
+    (2890, 520, "Filter Plant Crate"),
+    (1870, 310, "Vapor Mart Alley Box"),
+    (1860, 1160, "Central Park Trash Bin"),
+]
+
+MISCHIEF_TASKS = [
+    ("hat", "Steal 3 NPC Hats [G]", 3, 90),
+    ("honk", "Startle 5 Citizens [G]", 5, 80),
+    ("hydrant", "Burst a Water Hydrant", 1, 100),
+    ("launder", "Launder Dirty Cash ($200)", 200, 140),
+]
+
 FOUNTAIN = (1710, 1040, 64)
 
 TREES = [
