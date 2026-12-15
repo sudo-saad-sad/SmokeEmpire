@@ -53,8 +53,14 @@ jobs:
           sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev automake gettext
           pip install --upgrade pip
           pip install buildozer "cython<3.0"
-      - name: Build Android APK
+      - name: Configure Android SDK & Build APK
         run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR=$(find "$SDK_DIR" -name sdkmanager -type f | head -n 1)
+          yes | "$SDKMGR" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+          "$SDKMGR" --sdk_root="$SDK_DIR" "platforms;android-33" "build-tools;34.0.0" "ndk;25.2.9519653"
+          NDK_DIR="$SDK_DIR/ndk/25.2.9519653"
+          sed -i "s|#SDK_PLACEHOLDER|android.sdk_path = $SDK_DIR\nandroid.ndk_path = $NDK_DIR\nandroid.skip_update = True|" buildozer.spec
           yes | buildozer -v android debug
       - uses: actions/upload-artifact@v4
         with:
