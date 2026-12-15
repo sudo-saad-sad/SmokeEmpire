@@ -22,6 +22,8 @@ from world_data import (
     DISTRICTS,
     FARMS,
     FOUNTAIN,
+    GUN_TYPES,
+    GUN_VANS,
     POLICE_HQ,
     ROAD_XS,
     ROAD_YS,
@@ -143,6 +145,8 @@ class Game:
         self.local_pid = 1
         self.selected_cig = 0
         self.last_bullet_cnt = 0
+        self.last_cam = (0.0, 0.0)
+        self.last_me_screen = (WIN_W / 2, WIN_H / 2)
 
     def start_solo(self):
         self.cleanup_net()
@@ -183,28 +187,34 @@ class Game:
             self.host_srv.stop()
             self.host_srv = None
 
-    def trigger_act(self, act):
+    def trigger_act(self, act, ang=None):
         if self.mode == "solo" and self.sim:
-            self.sim.handle_action(self.local_pid, act)
+            self.sim.handle_action(self.local_pid, act, ang)
         elif self.mode == "net" and self.client:
-            self.client.send({"t": "act", "act": act})
+            payload = {"t": "act", "act": act}
+            if ang is not None:
+                payload["ang"] = ang
+            self.client.send(payload)
         if act == "craft" and self.snd_craft:
             self.snd_craft.play()
         elif act == "sell" and self.snd_sell:
             self.snd_sell.play()
         elif act == "puff" and self.snd_puff:
             self.snd_puff.play()
+        elif act == "shoot" and self.snd_shoot:
+            self.snd_shoot.play()
 
     def touch_buttons(self, w, h):
-        r = 30
+        r = 28
         return {
             "CRAFT": (w - 295, h - 130, r, (90, 190, 255), "craft"),
-            "SELL": (w - 220, h - 150, r, (100, 230, 120), "sell"),
-            "PUFF": (w - 145, h - 130, r, (190, 240, 100), "puff"),
-            "HIDE": (w - 70, h - 150, r, (255, 220, 110), "hide"),
+            "SELL": (w - 225, h - 150, r, (100, 230, 120), "sell"),
+            "PUFF": (w - 155, h - 130, r, (190, 240, 100), "puff"),
+            "SHOOT": (w - 80, h - 150, r + 4, (255, 95, 95), "shoot"),
+            "HIDE": (w - 80, h - 72, r, (255, 220, 110), "hide"),
             "BOX": (w - 295, h - 55, r, (220, 175, 110), "box"),
-            "BRIBE": (w - 220, h - 60, r, (255, 165, 200), "bribe"),
-            "CART": (w - 145, h - 55, r, (140, 235, 255), "cart"),
+            "BRIBE": (w - 225, h - 60, r, (255, 165, 200), "bribe"),
+            "CART": (w - 155, h - 55, r, (140, 235, 255), "cart"),
         }
 
     def draw_googly_dude(self, x, y, body_col, hat=None, wobble=0.0, scale=1.0, gun_ang=None, tier=1, glow=False):
@@ -316,6 +326,13 @@ class Game:
             t = self.small_font.render("SUS VAN: SPEED/HEAL [F]", True, (255, 255, 160))
             self.screen.blit(t, (sx - t.get_width() // 2, sy - 46))
 
+        for gx, gy in GUN_VANS:
+            sx, sy = int(gx - cam_x), int(gy - cam_y)
+            pygame.draw.rect(self.screen, (205, 65, 65), (sx - 54, sy - 28, 108, 56), border_radius=12)
+            pygame.draw.rect(self.screen, (40, 40, 45), (sx - 18, sy - 6, 36, 10))
+            t = self.small_font.render("GUN VAN: BUY WEAPONS [F]", True, (255, 225, 120))
+            self.screen.blit(t, (sx - t.get_width() // 2, sy - 46))
+
         # Trees
         for tx, ty in TREES:
             sx, sy = int(tx - cam_x), int(ty - cam_y)
@@ -334,6 +351,8 @@ class Game:
         sy_o = random.randint(-shake, shake) if shake else 0
         cam_x = max(0, min(WORLD_W - w, me["x"] - w / 2)) + sx_o
         cam_y = max(0, min(WORLD_H - h, me["y"] - h / 2)) + sy_o
+        self.last_cam = (cam_x, cam_y)
+        self.last_me_screen = (me["x"] - cam_x, me["y"] - cam_y)
 
         self.draw_city(cam_x, cam_y, w, h)
 
@@ -399,7 +418,11 @@ class Game:
                 if WorldSim.shows_contraband(p):
                     cx2 = px + math.cos(p["facing"]) * 26
                     cy2 = py + math.sin(p["facing"]) * 26
-                    if sum(p["cigs"]) > 0:
+                    if p.get("gun", 0) > 0:
+                        g_col = GUN_TYPES[p["gun"]][2]
+                        pygame.draw.line(self.screen, (40, 42, 48), (px + 4, py), (cx2, cy2), 7)
+                        pygame.draw.circle(self.screen, g_col, (int(cx2), int(cy2)), 4)
+                    elif sum(p["cigs"]) > 0:
                         pygame.draw.line(self.screen, (250, 250, 240), (px + 4, py), (cx2, cy2), 7)
                         pygame.draw.circle(self.screen, (255, 90, 20), (int(cx2), int(cy2)), 4)
                     else:
@@ -413,8 +436,13 @@ class Game:
         self.last_bullet_cnt = len(snap["bullets"])
 
         for bx, by, kind in snap["bullets"]:
-            col = (190, 220, 255) if kind == "cuffs" else (255, 230, 70)
-            pygame.draw.circle(self.screen, col, (int(bx - cam_x), int(by - cam_y)), 6 if kind == "cuffs" else 4)
+            if kind == "rocket":
+                pygame.draw.circle(self.screen, (110, 255, 175), (int(bx - cam_x), int(by - cam_y)), 8)
+            elif kind == "pbullet":
+                pygame.draw.circle(self.screen, (255, 165, 60), (int(bx - cam_x), int(by - cam_y)), 5)
+            else:
+                col = (190, 220, 255) if kind == "cuffs" else (255, 230, 70)
+                pygame.draw.circle(self.screen, col, (int(bx - cam_x), int(by - cam_y)), 6 if kind == "cuffs" else 4)
         for px, py, r, col in snap["puffs"]:
             pygame.draw.circle(self.screen, col, (int(px - cam_x), int(py - cam_y)), int(r), 3)
         for tx, ty, txt, col in snap["popups"]:
@@ -431,7 +459,8 @@ class Game:
         stars = "WANTED: " + ("*" * me["wanted"] if me["wanted"] else "CHILL")
         exposed = WorldSim.shows_contraband(me)
         hand_txt = "HANDS: EXPOSED!" if exposed else "HANDS: CLEAN"
-        hud4 = self.font.render(f"{stars}   SOLD: {me['total_sold']}   {hand_txt}", True, (255, 90, 95) if exposed else (140, 245, 160))
+        gun_name = GUN_TYPES[me.get("gun", 0)][0]
+        hud4 = self.font.render(f"{stars}  GUN: {gun_name}  {hand_txt}", True, (255, 90, 95) if exposed else (140, 245, 160))
         self.screen.blit(hud1, (22, 18))
         self.screen.blit(hud2, (22, 45))
         self.screen.blit(hud3, (22, 74))
@@ -446,6 +475,8 @@ class Game:
             pygame.draw.circle(self.screen, (90, 230, 90), (mx0 + int(fx / WORLD_W * mw), my0 + int(fy / WORLD_H * mh)), 4)
         for bx, by in BENCHES:
             pygame.draw.circle(self.screen, (240, 170, 70), (mx0 + int(bx / WORLD_W * mw), my0 + int(by / WORLD_H * mh)), 3)
+        for gx, gy in GUN_VANS:
+            pygame.draw.circle(self.screen, (255, 80, 80), (mx0 + int(gx / WORLD_W * mw), my0 + int(gy / WORLD_H * mh)), 4)
         for c in snap["cops"]:
             pygame.draw.circle(self.screen, (80, 150, 255), (mx0 + int(c["x"] / WORLD_W * mw), my0 + int(c["y"] / WORLD_H * mh)), 2)
         for p in players.values():
@@ -459,7 +490,7 @@ class Game:
                 self.screen.blit(rt, (mx0, ry))
                 ry += 18
 
-        hint = self.small_font.render("WASD Move | E Craft | F Sell/Van/Rescue | H Hide/Show Goods | SPACE Puff | Q Box | B Bribe | V Cart | 1-4 Cig | T Touch", True, (235, 235, 240))
+        hint = self.small_font.render("WASD Move | Click/J Shoot | E Craft | F Sell/Gun/Van | H Hide | SPACE Puff | Q Box | B Bribe | V Cart | T Touch", True, (235, 235, 240))
         self.screen.blit(hint, (14, h - 22))
 
         if self.touch_mode:
@@ -583,6 +614,8 @@ class Game:
                             self.trigger_act("box")
                         elif ev.key == pygame.K_h:
                             self.trigger_act("hide")
+                        elif ev.key == pygame.K_j:
+                            self.trigger_act("shoot")
                         elif ev.key == pygame.K_b:
                             self.trigger_act("bribe")
                         elif ev.key == pygame.K_v:
@@ -595,16 +628,19 @@ class Game:
                             self.cleanup_net()
                             self.mode = "menu"
                     elif ev.type == pygame.MOUSEBUTTONDOWN:
-                        self.touch_mode = True
                         mx, my = ev.pos
                         hit = False
-                        for _, (bx, by, br, _, act) in self.touch_buttons(w, h).items():
-                            if math.hypot(mx - bx, my - by) <= br + 8:
-                                self.trigger_act(act)
-                                hit = True
-                                break
-                        if not hit and mx < w * 0.45 and my > h * 0.45:
+                        if self.touch_mode:
+                            for _, (bx, by, br, _, act) in self.touch_buttons(w, h).items():
+                                if math.hypot(mx - bx, my - by) <= br + 8:
+                                    self.trigger_act(act)
+                                    hit = True
+                                    break
+                        if not hit and self.touch_mode and mx < w * 0.45 and my > h * 0.45:
                             self.joy_pos = (mx, my)
+                        elif not hit and ev.button == 1:
+                            ang = math.atan2(my - self.last_me_screen[1], mx - self.last_me_screen[0])
+                            self.trigger_act("shoot", ang=ang)
                     elif ev.type == pygame.MOUSEBUTTONUP:
                         self.joy_pos = None
                         self.joy_vec = [0.0, 0.0]
